@@ -1,0 +1,156 @@
+# Build Journal
+
+## Stage 1 — Project framing
+Built the product around a conversation-first support model rather than separate per-channel ticket tables. The main decision was whether to model email/chat/SMS/social as separate thread types or as message events inside one canonical `Conversation`.
+Options considered:
+1. Separate tables per channel. Pro: channel-specific fields stay isolated. Con: cross-channel history and handoff logic become join-heavy and inconsistent.
+2. One conversation aggregate with per-message channels. Pro: thread coherence, assignment history, and SLA visualization stay centralized. Con: some channel-specific metadata has to be normalized.
+3. Hybrid with per-channel thread tables plus a synthetic parent thread. Pro: flexible on paper. Con: more indirection and more failure modes.
+Chosen: option 2 in [prisma/schema.prisma](../../prisma/schema.prisma) with `Conversation`, `ConversationMessage`, and `ConversationIdentity`.
+Why it won: it matches the product requirement most directly and produces a codebase that is easier to trace in [src/services/conversationService.ts](../../src/services/conversationService.ts).
+What junior/mid/senior engineers notice differently:
+- Junior: one thread per customer feels simpler.
+- Mid: the unified conversation model removes duplicated assignment and SLA logic.
+- Senior: the real payoff is fewer integrity bugs when a customer switches channels mid-issue.
+
+## Stage 2 — Stack and transport boundary
+Confirmed the default stack: Next.js, React, TypeScript, PostgreSQL, Prisma, Tailwind, Zod, React Query, and REST. The main decision was REST vs tRPC.
+Options considered:
+1. REST routes in `src/app/api`. Pro: explicit request lifecycle and easier docs. Con: more boilerplate.
+2. tRPC. Pro: fewer transport types to write. Con: hides the HTTP boundary that this project is supposed to teach from.
+Chosen: REST through route handlers like [src/app/api/inbox/route.ts](../../src/app/api/inbox/route.ts).
+Why it won: the user asked for code-anchored teaching around request movement, and REST makes the `route -> validation -> service -> repository` chain visible.
+What junior/mid/senior engineers notice differently:
+- Junior: extra route files look repetitive.
+- Mid: those files keep transport concerns isolated.
+- Senior: explicit boundaries make auth, monitoring, and future client compatibility easier.
+
+## Stage 3 — Multi-tenancy and auth design
+Included multi-tenancy because the product is naturally organization-scoped. The main decision was whether to keep auth demo-simple or make tenant context first-class from day one.
+Options considered:
+1. Single-tenant auth with an easy future refactor. Pro: less code now. Con: tenant isolation never gets exercised.
+2. Cookie session plus `organizationId` on every repository query. Pro: realistic and reviewable. Con: more boilerplate.
+3. External auth library with mocked tenant membership. Pro: less homemade auth code. Con: more abstraction than this project needs.
+Chosen: option 2 using [src/lib/auth/session.ts](../../src/lib/auth/session.ts), [src/lib/middleware/withAuth.ts](../../src/lib/middleware/withAuth.ts), and tenant-scoped repositories such as [src/repositories/conversationRepository.ts](../../src/repositories/conversationRepository.ts).
+Why it won: the product would be unrealistic without tenant isolation, and the repository comments make the isolation decisions easy to audit.
+What junior/mid/senior engineers notice differently:
+- Junior: the repeated `organizationId` filters feel redundant.
+- Mid: the filters are defensive programming against leaked ids.
+- Senior: repeated explicit scoping is preferable to clever hidden scoping in high-risk products.
+
+## Stage 4 — Domain schema and repositories
+Built the Prisma schema and repository layer for users, sessions, contacts, identities, conversations, messages, notes, assignment events, canned responses, SLA policies, and audit logs.
+Built files:
+- [prisma/schema.prisma](../../prisma/schema.prisma)
+- [src/repositories/userRepository.ts](../../src/repositories/userRepository.ts)
+- [src/repositories/sessionRepository.ts](../../src/repositories/sessionRepository.ts)
+- [src/repositories/conversationRepository.ts](../../src/repositories/conversationRepository.ts)
+- [src/repositories/contactRepository.ts](../../src/repositories/contactRepository.ts)
+- [src/repositories/cannedResponseRepository.ts](../../src/repositories/cannedResponseRepository.ts)
+- [src/repositories/auditRepository.ts](../../src/repositories/auditRepository.ts)
+Why: this keeps Prisma-specific logic out of routes and services.
+
+## Stage 5 — Services and workflow rules
+Built the service layer for login, inbox shaping, conversation workflows, contact timelines, and canned responses.
+Built files:
+- [src/services/authService.ts](../../src/services/authService.ts)
+- [src/services/inboxService.ts](../../src/services/inboxService.ts)
+- [src/services/conversationService.ts](../../src/services/conversationService.ts)
+- [src/services/contactService.ts](../../src/services/contactService.ts)
+- [src/services/cannedResponseService.ts](../../src/services/cannedResponseService.ts)
+Why: the service layer is where permission checks, transactions, state transitions, and audit logging belong.
+
+## Stage 6 — Routes and UI
+Built App Router pages, API routes, hooks, and the inbox workspace UI.
+Built files:
+- [src/app/login/page.tsx](../../src/app/login/page.tsx)
+- [src/app/inbox/page.tsx](../../src/app/inbox/page.tsx)
+- [src/app/api/**](../../src/app/api)
+- [src/hooks/useInbox.ts](../../src/hooks/useInbox.ts)
+- [src/hooks/useConversationDetail.ts](../../src/hooks/useConversationDetail.ts)
+- [src/hooks/useConversationActions.ts](../../src/hooks/useConversationActions.ts)
+- [src/components/inbox/inbox-page-client.tsx](../../src/components/inbox/inbox-page-client.tsx)
+- [src/components/inbox/conversation-detail.tsx](../../src/components/inbox/conversation-detail.tsx)
+- [src/components/inbox/contact-timeline.tsx](../../src/components/inbox/contact-timeline.tsx)
+Why: the UI now reflects the real backend boundaries rather than bypassing them.
+
+## Stage 7 — Tests and verification
+Added focused tests in [src/test](../../src/test) for auth enforcement, validation, status transitions, and tenant scoping. Verified the project with `npm run lint`, `npm run test`, and `npm run build`.
+
+## PR Slices
+
+### Slice 1 — Conversation-first data model and tenant-aware schema
+Purpose in one sentence: Establish the core relational model and tenant boundary before any workflow code exists.
+Only the files containing novel logic:
+- [prisma/schema.prisma](../../prisma/schema.prisma)
+- [prisma/seed.ts](../../prisma/seed.ts)
+- [src/types/domain.ts](../../src/types/domain.ts)
+For the 2–3 most important files in the slice: what a reviewer should verify and approximately where in the file to look
+- [prisma/schema.prisma](../../prisma/schema.prisma): verify that `Conversation`, `ConversationMessage`, and `ConversationIdentity` support multi-channel threading; inspect the model block definitions in the middle of the file.
+- [prisma/schema.prisma](../../prisma/schema.prisma): verify `platformRole`, `organizationRole`, and `organizationId` separation near `model User`.
+- [prisma/seed.ts](../../prisma/seed.ts): verify the seeded conversations actually cover a cross-channel handoff example around the `renewalConversation` create block.
+One thing a junior reviewer would approve without questioning that a stronger reviewer would flag: a missing `organizationId` on one nested relation because the parent already has tenant context.
+
+### Slice 2 — Auth, sessions, and permission map
+Purpose in one sentence: Create a reviewable auth boundary with explicit role-to-permission mapping.
+Only the files containing novel logic:
+- [src/lib/auth/session.ts](../../src/lib/auth/session.ts)
+- [src/lib/auth/permissions.ts](../../src/lib/auth/permissions.ts)
+- [src/lib/middleware/withAuth.ts](../../src/lib/middleware/withAuth.ts)
+- [src/services/authService.ts](../../src/services/authService.ts)
+- [src/app/api/auth/login/route.ts](../../src/app/api/auth/login/route.ts)
+For the 2–3 most important files in the slice: what a reviewer should verify and approximately where in the file to look
+- [src/lib/auth/session.ts](../../src/lib/auth/session.ts): verify token hashing and expiration cleanup around `hashSessionToken()` and `getSessionFromToken()`.
+- [src/lib/auth/permissions.ts](../../src/lib/auth/permissions.ts): verify the `permissionMatrix` actually matches product expectations near the top of the file.
+- [src/lib/middleware/withAuth.ts](../../src/lib/middleware/withAuth.ts): verify 401 handling happens before routes execute in the wrapper function.
+One thing a junior reviewer would approve without questioning that a stronger reviewer would flag: a permission check that exists only in a component and not in the service or route path.
+
+### Slice 3 — Repository and service layer for inbox workflows
+Purpose in one sentence: Put the durable business logic behind thin route handlers.
+Only the files containing novel logic:
+- [src/repositories/conversationRepository.ts](../../src/repositories/conversationRepository.ts)
+- [src/repositories/contactRepository.ts](../../src/repositories/contactRepository.ts)
+- [src/repositories/userRepository.ts](../../src/repositories/userRepository.ts)
+- [src/repositories/auditRepository.ts](../../src/repositories/auditRepository.ts)
+- [src/services/inboxService.ts](../../src/services/inboxService.ts)
+- [src/services/conversationService.ts](../../src/services/conversationService.ts)
+- [src/services/contactService.ts](../../src/services/contactService.ts)
+- [src/services/cannedResponseService.ts](../../src/services/cannedResponseService.ts)
+For the 2–3 most important files in the slice: what a reviewer should verify and approximately where in the file to look
+- [src/repositories/conversationRepository.ts](../../src/repositories/conversationRepository.ts): verify every Prisma query is tenant-scoped, especially nested includes in `findById()`.
+- [src/services/conversationService.ts](../../src/services/conversationService.ts): verify the transaction boundaries in `postReply()`, `assignConversation()`, and `transitionConversationStatus()`.
+- [src/services/cannedResponseService.ts](../../src/services/cannedResponseService.ts): verify the permission gate is the first step in `create()`.
+One thing a junior reviewer would approve without questioning that a stronger reviewer would flag: mutating the conversation row and writing the audit event outside the same transaction.
+
+### Slice 4 — API routes, hooks, and operator workspace UI
+Purpose in one sentence: Connect the browser to the service layer without letting React own business rules.
+Only the files containing novel logic:
+- [src/app/api/inbox/route.ts](../../src/app/api/inbox/route.ts)
+- [src/app/api/conversations/[conversationId]/route.ts](../../src/app/api/conversations/[conversationId]/route.ts)
+- [src/app/api/conversations/[conversationId]/messages/route.ts](../../src/app/api/conversations/[conversationId]/messages/route.ts)
+- [src/app/api/conversations/[conversationId]/assign/route.ts](../../src/app/api/conversations/[conversationId]/assign/route.ts)
+- [src/app/api/contacts/[contactId]/timeline/route.ts](../../src/app/api/contacts/[contactId]/timeline/route.ts)
+- [src/hooks/useInbox.ts](../../src/hooks/useInbox.ts)
+- [src/hooks/useConversationActions.ts](../../src/hooks/useConversationActions.ts)
+- [src/components/inbox/inbox-page-client.tsx](../../src/components/inbox/inbox-page-client.tsx)
+- [src/components/inbox/conversation-detail.tsx](../../src/components/inbox/conversation-detail.tsx)
+For the 2–3 most important files in the slice: what a reviewer should verify and approximately where in the file to look
+- [src/app/api/conversations/[conversationId]/messages/route.ts](../../src/app/api/conversations/[conversationId]/messages/route.ts): verify route code is thin and all meaningful behavior is delegated.
+- [src/hooks/useConversationActions.ts](../../src/hooks/useConversationActions.ts): verify cache invalidation hits inbox, detail, and timeline after success.
+- [src/components/inbox/inbox-page-client.tsx](../../src/components/inbox/inbox-page-client.tsx): verify it orchestrates selected state and errors without reimplementing backend rules.
+One thing a junior reviewer would approve without questioning that a stronger reviewer would flag: a route that returns raw Prisma rows directly to the UI.
+
+### Slice 5 — Tests and code-anchored learning docs
+Purpose in one sentence: Lock in the risky behaviors and document how to read the codebase.
+Only the files containing novel logic:
+- [src/test/auth-permissions.test.ts](../../src/test/auth-permissions.test.ts)
+- [src/test/validation-boundary.test.ts](../../src/test/validation-boundary.test.ts)
+- [src/test/conversation-status.test.ts](../../src/test/conversation-status.test.ts)
+- [src/test/tenant-isolation.test.ts](../../src/test/tenant-isolation.test.ts)
+- [docs/architecture/**](../../docs/architecture)
+- [docs/learning/**](../../docs/learning)
+For the 2–3 most important files in the slice: what a reviewer should verify and approximately where in the file to look
+- [src/test/tenant-isolation.test.ts](../../src/test/tenant-isolation.test.ts): verify the assertion actually checks for `organizationId` in the repository query call.
+- [src/test/conversation-status.test.ts](../../src/test/conversation-status.test.ts): verify the invalid transition fails before any write or audit mock is invoked.
+- [docs/learning/flow-traces.md](../../docs/learning/flow-traces.md): verify each flow names the real files and functions in order.
+One thing a junior reviewer would approve without questioning that a stronger reviewer would flag: docs that sound plausible but do not actually match the code paths in the repository.

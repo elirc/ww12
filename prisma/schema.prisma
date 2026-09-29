@@ -1,0 +1,296 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PlatformRole {
+  NONE
+  PLATFORM_ADMIN
+}
+
+enum OrganizationRole {
+  ORG_ADMIN
+  SUPPORT_LEAD
+  AGENT
+  VIEWER
+  BOT
+}
+
+enum Channel {
+  EMAIL
+  CHAT
+  SMS
+  SOCIAL
+}
+
+enum ConversationStatus {
+  OPEN
+  PENDING
+  RESOLVED
+  CLOSED
+}
+
+enum ConversationPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum MessageAuthorKind {
+  CONTACT
+  AGENT
+  BOT
+  SYSTEM
+}
+
+enum CannedResponseVisibility {
+  PERSONAL
+  TEAM
+}
+
+model Organization {
+  id              String                    @id @default(cuid())
+  name            String
+  slug            String                    @unique
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+  users           User[]
+  sessions        Session[]
+  contacts        Contact[]
+  identities      ContactIdentity[]
+  conversations   Conversation[]
+  conversationMap ConversationIdentity[]
+  messages        ConversationMessage[]
+  notes           InternalNote[]
+  assignments     ConversationAssignmentEvent[]
+  cannedResponses CannedResponse[]
+  slaPolicies     ChannelSlaPolicy[]
+  auditLogs       AuditLog[]
+}
+
+model User {
+  id                    String                        @id @default(cuid())
+  organizationId        String?
+  organization          Organization?                 @relation(fields: [organizationId], references: [id])
+  email                 String                        @unique
+  name                  String
+  passwordHash          String
+  platformRole          PlatformRole                  @default(NONE)
+  organizationRole      OrganizationRole?
+  isActive              Boolean                       @default(true)
+  sessions              Session[]
+  assignedConversations Conversation[]                @relation("ConversationAssignee")
+  authoredMessages      ConversationMessage[]         @relation("ConversationMessageAuthor")
+  notes                 InternalNote[]
+  assignmentChanges     ConversationAssignmentEvent[] @relation("AssignmentChangedBy")
+  createdResponses      CannedResponse[]              @relation("CannedResponseAuthor")
+  auditLogs             AuditLog[]
+  createdAt             DateTime                      @default(now())
+  updatedAt             DateTime                      @updatedAt
+
+  @@index([organizationId])
+}
+
+model Session {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  userId         String
+  user           User         @relation(fields: [userId], references: [id])
+  tokenHash      String       @unique
+  expiresAt      DateTime
+  createdAt      DateTime     @default(now())
+
+  @@index([userId])
+  @@index([organizationId])
+}
+
+model Contact {
+  id             String                @id @default(cuid())
+  organizationId String
+  organization   Organization          @relation(fields: [organizationId], references: [id])
+  fullName       String
+  company        String?
+  email          String?
+  phone          String?
+  timezone       String?
+  tags           String[]
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  identities     ContactIdentity[]
+  conversations  Conversation[]
+  messages       ConversationMessage[]
+
+  @@index([organizationId])
+}
+
+model ContactIdentity {
+  id                 String                 @id @default(cuid())
+  organizationId     String
+  organization       Organization           @relation(fields: [organizationId], references: [id])
+  contactId          String
+  contact            Contact                @relation(fields: [contactId], references: [id])
+  channel            Channel
+  externalId         String
+  label              String
+  isPrimary          Boolean                @default(false)
+  createdAt          DateTime               @default(now())
+  conversationLinks  ConversationIdentity[]
+  messages           ConversationMessage[]
+
+  @@unique([organizationId, channel, externalId])
+  @@index([contactId])
+  @@index([organizationId])
+}
+
+model Conversation {
+  id                  String                        @id @default(cuid())
+  organizationId      String
+  organization        Organization                  @relation(fields: [organizationId], references: [id])
+  contactId           String
+  contact             Contact                       @relation(fields: [contactId], references: [id])
+  subject             String
+  status              ConversationStatus            @default(OPEN)
+  priority            ConversationPriority          @default(MEDIUM)
+  openedViaChannel    Channel
+  assignedToUserId    String?
+  assignedToUser      User?                         @relation("ConversationAssignee", fields: [assignedToUserId], references: [id])
+  firstResponseDueAt  DateTime?
+  nextResponseDueAt   DateTime?
+  firstResponseSentAt DateTime?
+  lastInboundAt       DateTime?
+  lastOutboundAt      DateTime?
+  lastMessagePreview  String?
+  createdAt           DateTime                      @default(now())
+  updatedAt           DateTime                      @updatedAt
+  channelLinks        ConversationIdentity[]
+  messages            ConversationMessage[]
+  notes               InternalNote[]
+  assignmentEvents    ConversationAssignmentEvent[]
+
+  @@index([organizationId, status])
+  @@index([organizationId, assignedToUserId])
+  @@index([contactId])
+}
+
+model ConversationIdentity {
+  id                String          @id @default(cuid())
+  organizationId    String
+  organization      Organization    @relation(fields: [organizationId], references: [id])
+  conversationId    String
+  conversation      Conversation    @relation(fields: [conversationId], references: [id])
+  contactIdentityId String
+  contactIdentity   ContactIdentity @relation(fields: [contactIdentityId], references: [id])
+  channel           Channel
+  isPrimary         Boolean         @default(false)
+
+  @@unique([conversationId, contactIdentityId])
+  @@index([organizationId])
+}
+
+model ConversationMessage {
+  id                String            @id @default(cuid())
+  organizationId    String
+  organization      Organization      @relation(fields: [organizationId], references: [id])
+  conversationId    String
+  conversation      Conversation      @relation(fields: [conversationId], references: [id])
+  contactId         String?
+  contact           Contact?          @relation(fields: [contactId], references: [id])
+  contactIdentityId String?
+  contactIdentity   ContactIdentity?  @relation(fields: [contactIdentityId], references: [id])
+  authorUserId      String?
+  authorUser        User?             @relation("ConversationMessageAuthor", fields: [authorUserId], references: [id])
+  authorKind        MessageAuthorKind
+  direction         MessageDirection
+  channel           Channel
+  body              String
+  sentAt            DateTime          @default(now())
+  createdAt         DateTime          @default(now())
+
+  @@index([organizationId, conversationId, sentAt])
+  @@index([contactId])
+}
+
+model InternalNote {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  authorUserId   String
+  authorUser     User         @relation(fields: [authorUserId], references: [id])
+  body           String
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, conversationId, createdAt])
+}
+
+model ConversationAssignmentEvent {
+  id              String       @id @default(cuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id])
+  conversationId  String
+  conversation    Conversation @relation(fields: [conversationId], references: [id])
+  fromAssigneeId  String?
+  toAssigneeId    String?
+  changedByUserId String
+  changedByUser   User         @relation("AssignmentChangedBy", fields: [changedByUserId], references: [id])
+  reason          String
+  createdAt       DateTime     @default(now())
+
+  @@index([organizationId, conversationId, createdAt])
+}
+
+model CannedResponse {
+  id             String                  @id @default(cuid())
+  organizationId String
+  organization   Organization            @relation(fields: [organizationId], references: [id])
+  authorUserId   String
+  authorUser     User                    @relation("CannedResponseAuthor", fields: [authorUserId], references: [id])
+  title          String
+  body           String
+  channel        Channel?
+  visibility     CannedResponseVisibility
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+
+  @@index([organizationId, visibility])
+}
+
+model ChannelSlaPolicy {
+  id                   String       @id @default(cuid())
+  organizationId       String
+  organization         Organization @relation(fields: [organizationId], references: [id])
+  channel              Channel
+  firstResponseMinutes Int
+  nextResponseMinutes  Int
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  @@unique([organizationId, channel])
+}
+
+model AuditLog {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  actorUserId    String?
+  actorUser      User?        @relation(fields: [actorUserId], references: [id])
+  entityType     String
+  entityId       String
+  action         String
+  details        Json?
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, entityType, entityId])
+}

@@ -1,0 +1,7 @@
+# Solutions and review
+
+Exercise one’s correct sequence is repository result, count check, error, and no audit. Exercise two uses the service’s status payload policy: pending keeps due dates; resolved and closed clear them. Exercise three stops before transaction because permission is checked before data access. Exercise four is a lifecycle rejection and should not be confused with persistence absence. Exercise five identifies the missing old-status predicate and avoids claiming concurrency protection.
+
+Use this rubric against [conversationService.ts](../src/services/conversationService.ts): one point for permission-before-write, one for organization-scoped lookup, one for transition validation, one for exact count handling, one for audit-after-confirmation, and one for honest concurrency limits. Inspect [conversationRepository.ts](../src/repositories/conversationRepository.ts) to verify its actual predicate rather than inferring a version lock.
+
+A weak review checks only that an error is thrown. A stronger review checks error identity, repository call count, transaction identity, audit count, DTO shape, and date payload. The runtime’s explicit doubles make these observations visible while leaving the service production code intact. They cannot prove a database’s isolation level, so a reviewer should request integration evidence before approving an optimistic-concurrency claim. The separate snapshot [conversationService.ts.before](snapshots/src-services-conversationService.ts.before) anchors the diff.
