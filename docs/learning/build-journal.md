@@ -75,7 +75,11 @@ Built files:
 Why: the UI now reflects the real backend boundaries rather than bypassing them.
 
 ## Stage 7 — Tests and verification
-Added focused tests in [src/test](../../src/test) for auth enforcement, validation, status transitions, and tenant scoping. Verified the project with `npm run lint`, `npm run test`, and `npm run build`.
+Added focused tests in [src/test](../../src/test) for auth enforcement, validation, status transitions, and tenant scoping. The original author records verifying the project with `npm run lint`, `npm run test`, and `npm run build`.
+
+Review note (documentation pass): that verification could not be repeated on this export because it contains no `node_modules`, and installing was out of scope. What *was* re-checked: every relative link in the docs resolves, the line references in the docs match the current files, and the status table, permission matrix and SLA thresholds behave as documented when copied into a scratch `node --test` file (10 of 10 passed). Treat the lint/test/build claim above as the author's record, not as re-verified.
+
+Later addition: [tests/runtime-conversation-update-count.test.mjs](../../tests/runtime-conversation-update-count.test.mjs) and its loader [tests/helpers/load-typescript.mjs](../../tests/helpers/load-typescript.mjs) arrived with the status write-confirmation fix. They run under `node --test`, not Vitest; see [testing-rationale.md](./testing-rationale.md).
 
 ## PR Slices
 
@@ -154,3 +158,15 @@ For the 2–3 most important files in the slice: what a reviewer should verify a
 - [src/test/conversation-status.test.ts](../../src/test/conversation-status.test.ts): verify the invalid transition fails before any write or audit mock is invoked.
 - [docs/learning/flow-traces.md](../../docs/learning/flow-traces.md): verify each flow names the real files and functions in order.
 One thing a junior reviewer would approve without questioning that a stronger reviewer would flag: docs that sound plausible but do not actually match the code paths in the repository.
+
+## Retrospective: what a stronger reviewer would flag in the shipped slices
+
+Each item below was confirmed against the current code. They are listed against the slice where the review should have caught them.
+
+- **Slice 1.** The seed writes `ChannelSlaPolicy` rows, but no slice ever reads them; SLA deadlines exist only because the seed hard-codes them (for example [prisma/seed.ts](../../prisma/seed.ts) line 208, `firstResponseDueAt: addMinutes(subHours(now, 1), 60)`). Slice 1's own "junior would approve" warning (a nested relation missing `organizationId`) does apply in one place: the `identities` include in `contactRepository.findTimeline()` ([src/repositories/contactRepository.ts](../../src/repositories/contactRepository.ts) lines 23-25) has no org filter, unlike every sibling include.
+- **Slice 2.** `toSessionUser()` ([src/lib/auth/session.ts](../../src/lib/auth/session.ts) lines 19-32) does not check `user.isActive`, so deactivation does not end existing sessions. `requirePageSession()` (lines 69-78) and `ensurePermission()` ([src/lib/middleware/withRole.ts](../../src/lib/middleware/withRole.ts) lines 21-23) were shipped with no callers, and no route passes the `roles` option that would activate `ensureAnyRole()`.
+- **Slice 3.** The transaction boundaries are right, but `transitionConversationStatus()` checks a snapshot (line 271) and writes with `updateMany({ where: { id, organizationId } })` without the expected status; two concurrent transitions can both pass. As shipped, the service also ignored the returned `count` and audited regardless. That part has since been fixed: the result is kept (line 281) and anything other than `count === 1` throws 404 before the audit (lines 294-296), with the original file preserved in [astraupskill/snapshots/src-services-conversationService.ts.before](../../astraupskill/snapshots/src-services-conversationService.ts.before). The missing status predicate is still open. `assignConversation()` has the same shape: the `fromAssigneeId` written to the event (line 240) is whatever the snapshot said, so two concurrent reassignments record the same "from". `postReply()` nulls both due dates (lines 150-151), which makes every replied thread `PAUSED` forever.
+- **Slice 4.** `runAction()` ([src/components/inbox/inbox-page-client.tsx](../../src/components/inbox/inbox-page-client.tsx) lines 46-53) swallows errors, so the reply and handoff forms clear their drafts even when the server rejects them. The status buttons ([src/components/inbox/conversation-detail.tsx](../../src/components/inbox/conversation-detail.tsx) lines 282-296) offer every status instead of the legal next states. The header tile labelled "Open threads" counts every conversation in the current filter (`summary.total`, lines 39 and 68), not only `OPEN` ones. `mapConversationDetail()` hard-codes `fromAssigneeName: null` and `toAssigneeName: null` ([src/services/conversationService.ts](../../src/services/conversationService.ts) lines 84-85) although the ids are stored.
+- **Slice 5.** The viewer 403 test mocks the service that contains the permission check, so it cannot fail if the matrix regresses; the validation test's payload is invalid in two fields at once. Details in [testing-rationale.md](./testing-rationale.md).
+
+None of these is a cross-tenant leak: every conversation, contact, message, note and assignment query that takes an id also takes `organizationId`, and the one test that checks scoping matches the code.

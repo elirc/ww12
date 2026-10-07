@@ -9,8 +9,8 @@
 ## Step 2 — src/lib/auth/session.ts
 **Why read this:** It shows how the app converts a database session into a trusted request context.
 **What to look for:** `createUserSession()`, `getSessionFromToken()`, and the hashed-token design.
-**What to trace:** Called by [src/services/authService.ts](../../src/services/authService.ts), [src/lib/middleware/withAuth.ts](../../src/lib/middleware/withAuth.ts), [src/app/page.tsx](../../src/app/page.tsx), and [src/app/inbox/page.tsx](../../src/app/inbox/page.tsx).
-**What a junior would likely miss:** Raw cookies are not trusted identity; the database lookup is the real auth boundary.
+**What to trace:** Called by [src/services/authService.ts](../../src/services/authService.ts), [src/lib/middleware/withAuth.ts](../../src/lib/middleware/withAuth.ts), [src/app/page.tsx](../../src/app/page.tsx), [src/app/login/page.tsx](../../src/app/login/page.tsx), [src/app/inbox/page.tsx](../../src/app/inbox/page.tsx), and [src/app/api/auth/logout/route.ts](../../src/app/api/auth/logout/route.ts) (`destroySessionByToken()`). `requirePageSession()` (lines 69-78) is exported but has no callers. The header comment says the file calls `userRepository.ts`; it does not import it (the user row arrives through the `include: { user: true }` in `sessionRepository.findByTokenHash()`).
+**What a junior would likely miss:** Raw cookies are not trusted identity; the database lookup is the real auth boundary. A second thing to notice: `toSessionUser()` (lines 19-32) checks `organizationRole` but not `isActive`.
 
 ## Step 3 — src/lib/auth/permissions.ts
 **Why read this:** This is the central RBAC map for the product.
@@ -22,7 +22,7 @@
 **Why read this:** It shows the API boundary before a route hits business logic.
 **What to look for:** Shared session lookup, optional role guarding, and shared error handling.
 **What to trace:** Used by every authenticated route under [src/app/api](../../src/app/api).
-**What a junior would likely miss:** The wrapper is not just convenience; it keeps 401 behavior consistent across the API surface.
+**What a junior would likely miss:** The wrapper is not just convenience; it keeps 401 behavior consistent across the API surface. Also: the `options.roles` branch (lines 38-40) is never triggered because no route passes `roles`.
 
 ## Step 5 — src/lib/validation/conversationSchemas.ts
 **Why read this:** This is where transport inputs become trusted business inputs.
@@ -52,7 +52,7 @@
 **Why read this:** This is the load-bearing workflow file for the whole product.
 **What to look for:** `getConversationDetail()`, `postReply()`, `assignConversation()`, and `transitionConversationStatus()`.
 **What to trace:** Called by routes under [src/app/api/conversations](../../src/app/api/conversations); it calls [src/repositories/conversationRepository.ts](../../src/repositories/conversationRepository.ts), [src/repositories/userRepository.ts](../../src/repositories/userRepository.ts), and [src/repositories/auditRepository.ts](../../src/repositories/auditRepository.ts).
-**What a junior would likely miss:** Transactions are not there for style; they protect denormalized conversation state and audit history from partial writes.
+**What a junior would likely miss:** Transactions are not there for style; they protect denormalized conversation state and audit history from partial writes. What they do *not* do is serialize two requests: the status check at line 277 compares against a snapshot read at line 271, and the write at line 281 does not re-assert that snapshot. Lines 294-296 then require `updateResult.count === 1` before auditing; that confirms a row was written, not that it still had the status that was checked.
 
 ## Step 10 — src/repositories/contactRepository.ts
 **Why read this:** It shows a more complex nested read with repeated tenant scoping.
@@ -76,4 +76,22 @@
 **Why read this:** It is the UI composition root for the operator workspace.
 **What to look for:** How selected conversation state, hooks, and mutation error handling stay out of the presentational subcomponents.
 **What to trace:** Called by [src/app/inbox/page.tsx](../../src/app/inbox/page.tsx); it calls hooks in `src/hooks` and components in `src/components/inbox`.
-**What a junior would likely miss:** The component is not doing business logic, but it is doing orchestration, which is a separate responsibility.
+**What a junior would likely miss:** The component is not doing business logic, but it is doing orchestration, which is a separate responsibility. Look at `activeConversationId` (lines 22-30): if the selected conversation disappears from the filtered list, selection silently falls back to the first row. And `runAction()` (lines 46-53) catches every error, which is why child forms cannot tell success from failure.
+
+## Step 14 — src/lib/sla/slaPolicy.ts and src/lib/http/responses.ts
+**Why read this:** Two tiny files that decide what every operator sees: the SLA badge and the error shape.
+**What to look for:** In slaPolicy.ts, the `??` at line 11 (first-response deadline wins) and the thresholds at lines 25-39. In responses.ts, the order of the branches (lines 16, 29, then the generic 500 at 43).
+**What to trace:** `getSlaState()` is called from [src/services/inboxService.ts](../../src/services/inboxService.ts) line 31 and [src/services/conversationService.ts](../../src/services/conversationService.ts) line 37. `handleRouteError()` is called from withAuth.ts line 44 and the login route line 32.
+**What a junior would likely miss:** `getSlaState()` calls `new Date()` itself (line 29), so it cannot be unit tested deterministically without fake timers. Injecting `now` as a parameter is a one-line refactor that makes it testable.
+
+## Exercise ladder
+
+Work through these after the reading path. Each has a check you can verify without asking anyone.
+
+1. **Goal:** name the three layers a reply passes through before Prisma. **Check:** route (`messages/route.ts` lines 13-22), service (`postReply()`, conversationService.ts lines 111-172), repository (`createMessage()`, conversationRepository.ts lines 124-140).
+2. **Goal:** list every permission an `AGENT` lacks. **Check:** exactly one, `conversation:assign` (permissions.ts line 14).
+3. **Goal:** find where tenant isolation would fail open if one argument were dropped. **Check:** `updateConversation()` in conversationRepository.ts lines 170-177 takes `organizationId` as its first argument; remove it and any leaked conversation id becomes writable cross-tenant.
+4. **Goal:** explain why the seeded chat thread reads `BREACHED` but becomes `PAUSED` after a bot reply. **Check:** seed sets `nextResponseDueAt` 3.5 hours in the past; `postReply()` sets both due dates to `null` at lines 150-151; `getSlaState()` returns `PAUSED` when no deadline exists (slaPolicy.ts line 25).
+5. **Goal:** fix the draft-loss bug. **Check:** change `runAction` to return `true`/`false` (or rethrow), clear the reply only on success, then send a 3-character reply: you see the validation message and your text is still there.
+6. **Goal:** close the status TOCTOU. **Check:** add the current status to the `updateMany` `where` (or use `SELECT ... FOR UPDATE` via `$queryRaw`). The zero-count guard already exists (lines 294-296) and throws a 404, which [tests/runtime-conversation-update-count.test.mjs](../../tests/runtime-conversation-update-count.test.mjs) line 24 pins; if you want a lost race to answer 400 instead, change that `notFound` to `badRequest` and update the runtime test, then extend conversation-status.test.ts so `updateConversation` resolving `{ count: 0 }` produces the new status.
+7. **Goal:** make the status buttons honest. **Check:** the UI shows only `allowedStatusTransitions[conversation.status]` (you will need to expose the table to the client, for example by moving it into [src/types/domain.ts](../../src/types/domain.ts)); a CLOSED conversation shows no enabled status buttons.

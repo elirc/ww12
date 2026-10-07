@@ -1,7 +1,22 @@
 # Solutions and review
 
-Exercise one’s correct sequence is repository result, count check, error, and no audit. Exercise two uses the service’s status payload policy: pending keeps due dates; resolved and closed clear them. Exercise three stops before transaction because permission is checked before data access. Exercise four is a lifecycle rejection and should not be confused with persistence absence. Exercise five identifies the missing old-status predicate and avoids claiming concurrency protection.
+1. The sequence is: repository returns `{ count: 0 }`, the guard at [conversationService.ts](../src/services/conversationService.ts) lines 294-296 throws `notFound("Conversation could not be updated.")`, the caller sees 404 `NOT_FOUND`, there are zero audit calls, and no success object is returned.
+2. The payload always carries `status`. For `RESOLVED` (and `CLOSED`) both `firstResponseDueAt` and `nextResponseDueAt` are `null`; for `OPEN` or `PENDING` they keep the conversation's existing values (lines 284-290).
+3. The VIEWER request stops at `assertPermission()` (line 268) with 403. No transaction is opened and no repository is called, so the recorded call list is empty.
+4. `CLOSED -> OPEN` is a lifecycle rejection: `allowedStatusTransitions.CLOSED` is empty, so `badRequest()` throws a 400 at line 278 before any write. Count 0 is different: the request was legal but the write matched no row, which the service reports as 404.
+5. No. Both writers pass the check on their own snapshot, and both `updateMany` calls match one row by `{ id, organizationId }`, so both see count 1. Adding `status: conversation.status` to the `where` in [conversationRepository.ts](../src/repositories/conversationRepository.ts) (lines 170-177) would make the second write return count 0 and hit the existing guard. Only a test with two real database connections can show it works.
 
-Use this rubric against [conversationService.ts](../src/services/conversationService.ts): one point for permission-before-write, one for organization-scoped lookup, one for transition validation, one for exact count handling, one for audit-after-confirmation, and one for honest concurrency limits. Inspect [conversationRepository.ts](../src/repositories/conversationRepository.ts) to verify its actual predicate rather than inferring a version lock.
+## Review rubric
 
-A weak review checks only that an error is thrown. A stronger review checks error identity, repository call count, transaction identity, audit count, DTO shape, and date payload. The runtime’s explicit doubles make these observations visible while leaving the service production code intact. They cannot prove a database’s isolation level, so a reviewer should request integration evidence before approving an optimistic-concurrency claim. The separate snapshot [conversationService.ts.before](snapshots/src-services-conversationService.ts.before) anchors the diff.
+Score a change to `transitionConversationStatus()` against [conversationService.ts](../src/services/conversationService.ts), one point each:
+
+- permission checked before any write (line 268);
+- lookup scoped by organization (line 271);
+- transition validated against the table (lines 277-279);
+- exact count handling, not just `count > 0` (lines 294-296);
+- audit only after the confirmed write (lines 298-308);
+- honest about concurrency limits.
+
+Read the actual `where` in [conversationRepository.ts](../src/repositories/conversationRepository.ts) rather than assuming a version lock.
+
+A weak review checks only that an error is thrown. A stronger review checks error identity, the number of repository calls, that every call received the same transaction object, the audit count, the response shape and the date payload. The runtime test's stubs make each of these visible without changing production code. They cannot prove anything about database isolation levels, so ask for integration evidence before approving any optimistic-concurrency claim. The snapshot [conversationService.ts.before](snapshots/src-services-conversationService.ts.before) anchors the diff.

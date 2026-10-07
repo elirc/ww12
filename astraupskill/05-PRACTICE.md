@@ -1,11 +1,13 @@
 # Practice
 
-Exercise one: predict the zero-count branch. The repository returns `{count:0}` after organization-scoped updateMany. What should the caller observe? List the error, audit count and whether a success object is returned.
+Answer each exercise before opening [06-SOLUTIONS-AND-REVIEW.md](06-SOLUTIONS-AND-REVIEW.md). Use [conversationService.ts](../src/services/conversationService.ts) lines 264-312 and [runtime-conversation-update-count.test.mjs](../tests/runtime-conversation-update-count.test.mjs) as your sources.
 
-Exercise two: construct a PENDING to RESOLVED input. Which fields should reach the repository? Predict both due-date values without looking at the assertions. Construct PENDING to an intermediate state next; due dates remain as existing values. Compare your prediction with the runtime argument assertions.
+1. **Goal:** predict the zero-count branch. The repository returns `{ count: 0 }` from its organization-scoped `updateMany`. What does the caller observe? List the error, the number of audit calls, and whether a success object is returned. **Check:** compare with the assertions on test line 24.
 
-Exercise three: use a VIEWER context. Should the repository be queried? Identify the error and first permitted dependency call, if any. This is an authorization ordering exercise, not an ownership query test.
+2. **Goal:** predict the update payload. Build a `PENDING -> RESOLVED` request. Which fields reach the repository, and what are the two due-date values? Then do `PENDING -> OPEN`. **Check:** service lines 284-290 and test lines 28 and 32.
 
-Exercise four: a CLOSED conversation is requested to move to OPEN. The lifecycle guard should return a 400-class validation error before update. Explain why this differs from count zero: one rejects an illegal requested state, the other reports a legal request that matched no row.
+3. **Goal:** check authorization ordering. Use a VIEWER session. Is the repository queried? Name the error and the first dependency call, if any. This is about ordering, not ownership. **Check:** test line 35 asserts the recorded call list is empty.
 
-Exercise five: two writers read PENDING, then both request RESOLVED. Does count one for both prove serialization? No. The repository predicate lacks old status, so a version/status conditional update is required for that claim. Propose the predicate and test it against a real adapter.
+4. **Goal:** tell a lifecycle rejection apart from a missing write. A `CLOSED` conversation is asked to move to `OPEN`. Which error comes back, and at which line? Explain how this differs from count 0. **Check:** lines 277-279 and test line 37.
+
+5. **Goal:** state the concurrency limit honestly. Two writers both read `PENDING`, then both request `RESOLVED`. Does count 1 for both prove the writes were serialized? Propose the update condition that would make the second write return count 0. **Check:** the `where` in [conversationRepository.ts](../src/repositories/conversationRepository.ts) lines 170-177; your proposal must add something to it, and proving it works needs a real database.
